@@ -2,6 +2,7 @@
 //!
 //!     ~/Games/Proton Prefixes/ELDEN RING (1245620) -> …/steamapps/compatdata/1245620
 
+mod config;
 mod steam;
 mod sync;
 mod vdf;
@@ -15,10 +16,12 @@ steam-prefix-links - readable symlinks to your Steam Proton prefixes
 Usage: steam-prefix-links [-o DIR] [--steam-root DIR]
 
 Options:
-  -o, --output DIR    folder for the links (default: ~/Games/Proton Prefixes)
+  -o, --output DIR      folder for the links
+                        (default: `output` in ~/.config/steam-prefix-links/config,
+                         otherwise ~/Games/Proton Prefixes)
       --steam-root DIR  Steam directory (default: auto-detect)
-  -h, --help          show this help
-  -V, --version       show version
+  -h, --help            show this help
+  -V, --version         show version
 ";
 
 fn main() -> ExitCode {
@@ -26,7 +29,7 @@ fn main() -> ExitCode {
         eprintln!("HOME is not set");
         return ExitCode::FAILURE;
     };
-    let mut output = home.join("Games/Proton Prefixes");
+    let mut output = None;
     let mut steam_root = None;
 
     let mut args = std::env::args_os().skip(1);
@@ -48,7 +51,7 @@ fn main() -> ExitCode {
                 if flag == "--steam-root" {
                     steam_root = Some(v)
                 } else {
-                    output = v
+                    output = Some(v)
                 }
             }
             _ => {
@@ -57,6 +60,14 @@ fn main() -> ExitCode {
             }
         }
     }
+
+    let output = output.unwrap_or_else(|| {
+        let cfg = config::config_path(
+            &home,
+            std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        );
+        config::read_output(&cfg, &home).unwrap_or_else(|| home.join("Games/Proton Prefixes"))
+    });
 
     let root = steam_root.or_else(|| steam::find_steam_root(&home));
     let Some(root) = root.filter(|r| r.join("steamapps").is_dir()) else {

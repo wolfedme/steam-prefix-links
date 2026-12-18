@@ -299,3 +299,61 @@ fn bad_arguments_exit_2() {
     let o = Command::new(BIN).arg("-o").output().unwrap();
     assert_eq!(o.status.code(), Some(2));
 }
+
+fn write_config(home: &Path, body: &str) {
+    write(&home.join(".config/steam-prefix-links/config"), body);
+}
+
+#[test]
+fn config_file_sets_output_folder() {
+    let home = tempdir();
+    real_layout(&home);
+    write_config(&home, "# my folder\noutput = ~/My Prefixes\n");
+    let o = Command::new(BIN)
+        .env("HOME", &home)
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(links(&home.join("My Prefixes")).len(), 1);
+    assert!(!home.join("Games").exists());
+}
+
+#[test]
+fn output_flag_overrides_config_file() {
+    let home = tempdir();
+    real_layout(&home);
+    write_config(&home, "output = ~/From Config\n");
+    let o = Command::new(BIN)
+        .env("HOME", &home)
+        .env_remove("XDG_CONFIG_HOME")
+        .args(["-o".as_ref(), home.join("From Flag").as_os_str()])
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    assert_eq!(links(&home.join("From Flag")).len(), 1);
+    assert!(!home.join("From Config").exists());
+}
+
+#[test]
+fn xdg_config_home_is_respected() {
+    let home = tempdir();
+    real_layout(&home);
+    let xdg = home.join("xdg");
+    write(
+        &xdg.join("steam-prefix-links/config"),
+        "output=\"/tmp/ignored-if-wrong\"\n",
+    );
+    let out = home.join("Elsewhere");
+    write(
+        &xdg.join("steam-prefix-links/config"),
+        &format!("output = \"{}\"\n", out.display()),
+    );
+    let o = Command::new(BIN)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    assert_eq!(links(&out).len(), 1);
+}

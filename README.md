@@ -1,6 +1,6 @@
 # steam-prefix-links
 
-[![CI](https://github.com/wulf0x/steam-prefix-links/actions/workflows/ci.yml/badge.svg)](https://github.com/wulf0x/steam-prefix-links/actions/workflows/ci.yml)
+[![CI](https://github.com/wolfedme/steam-prefix-links/actions/workflows/ci.yml/badge.svg)](https://github.com/wolfedme/steam-prefix-links/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Readable names for Steam's Proton prefixes.**
@@ -43,14 +43,25 @@ Requirements: Linux with systemd, plus a Rust toolchain to build it
 (`sudo pacman -S rust` on Arch/CachyOS, or [rustup](https://rustup.rs) anywhere).
 
 ```sh
-git clone https://github.com/wulf0x/steam-prefix-links
+git clone https://github.com/wolfedme/steam-prefix-links
 cd steam-prefix-links
 ./install.sh
 ```
 
-`install.sh` builds the release binary and copies it to `~/.local/bin/`. It installs the systemd
-user units to `~/.config/systemd/user/`, enables the timer and runs the tool once.
-Nothing is installed system-wide and no root access is needed.
+The script asks where the links should go. Press Enter to keep the default,
+`~/Games/Proton Prefixes`. To choose the folder without the question, for example in a script:
+
+```sh
+./install.sh -o ~/Prefixes
+```
+
+`install.sh` builds the release binary and copies it to `~/.local/bin/`. It saves your folder
+choice, installs the systemd user units to `~/.config/systemd/user/`, enables the timer and runs
+the tool once. Nothing is installed system-wide and no root access is needed.
+
+To **change the folder** later, run `./install.sh` again and enter a new one, or use
+`./install.sh -o NEW_DIR`. The links move with it. Only the tool's own links are removed from the
+old folder, and the folder itself is deleted only if it's then empty.
 
 ## Usage
 
@@ -64,20 +75,26 @@ steam-prefix-links
 ```
 Usage: steam-prefix-links [-o DIR] [--steam-root DIR]
 
-  -o, --output DIR      folder for the links (default: ~/Games/Proton Prefixes)
+  -o, --output DIR      folder for the links (default: from the config file,
+                        otherwise ~/Games/Proton Prefixes)
       --steam-root DIR  Steam directory (default: auto-detect)
   -h, --help            show help
   -V, --version         show version
 ```
 
-To use a different folder with the timer, run `systemctl --user edit steam-prefix-links.service`
-and override `ExecStart`:
+### Config file
+
+The folder you pick during install is stored in `~/.config/steam-prefix-links/config`
+(or under `$XDG_CONFIG_HOME` if you've set it). Both the timer and manual runs read it:
 
 ```ini
-[Service]
-ExecStart=
-ExecStart=%h/.local/bin/steam-prefix-links -o %h/Prefixes
+# lines starting with # are comments
+output = "~/Games/Proton Prefixes"
 ```
+
+You can also edit it by hand; it takes effect on the next run. If you do, delete the old links
+folder yourself, since only `install.sh` cleans up the old folder when the setting changes.
+A folder passed with `-o` takes precedence over the config file.
 
 ## How it works
 
@@ -118,8 +135,10 @@ Symlinks work in every file manager and terminal, and nothing breaks when your d
 
 ```sh
 ./uninstall.sh
-rm -r ~/Games/Proton\ Prefixes   # removes only the links; your prefixes are untouched
 ```
+
+This removes the binary, the timer, the config file and the links. The links folder is
+deleted only if nothing else is in it. Your Proton prefixes are never touched.
 
 ## Development
 
