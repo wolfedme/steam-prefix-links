@@ -33,35 +33,65 @@ cd ~/Games/Proton\ Prefixes/ELDEN*/pfx/drive_c
 - **Native and Flatpak Steam:** both are detected automatically.
 - **Safe by design:** it never writes to Steam's folders. In its own folder it only ever removes
   symlinks, so your own files there are left alone.
-- **Tiny:** a single ~400 KB binary with no dependencies beyond the system C library.
+- **Tiny:** a single static binary with no dependencies, installed and updated with one command.
 - **Hands-off:** a systemd user timer refreshes the links one minute after login and then once a day.
-- **Offline:** makes no network requests and sends no data anywhere.
+- **Offline:** the tool itself makes no network requests and sends no data anywhere.
+  Only the installer connects to GitHub, to download releases.
 
 ## Install
 
-Requirements: Linux with systemd, plus a Rust toolchain to build it
-(`sudo pacman -S rust` on Arch/CachyOS, or [rustup](https://rustup.rs) anywhere).
+Paste this into a terminal (it works in bash, zsh and fish):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/wolfedme/steam-prefix-links/main/install.sh | bash
+```
+
+The first time, it asks where the links should go. Press Enter for the default,
+`~/Games/Proton Prefixes`. To pick the folder without the question:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/wolfedme/steam-prefix-links/main/install.sh | bash -s -- -o ~/Prefixes
+```
+
+The installer:
+
+- downloads the latest [release](https://github.com/wolfedme/steam-prefix-links/releases)
+  (a static binary for x86_64 Linux) and verifies its SHA-256 checksum,
+- installs it to `~/.local/bin/` and the systemd user units to `~/.config/systemd/user/`,
+- saves your folder choice, enables the timer and runs the tool once.
+
+Nothing is installed system-wide, no root access is needed, and you don't need Rust.
+If you'd rather read the script before running it, it's [install.sh](install.sh).
+
+### Update
+
+Run the same command again. It installs the latest release if there's a newer one,
+otherwise it says you're up to date. Your folder choice is kept, so updates ask no questions.
+
+### Change the folder
+
+Run the install command with `-o NEW_DIR`. The links move with it: only the tool's own links are
+removed from the old folder, and that folder is deleted only if it's then empty.
+
+### Uninstall
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/wolfedme/steam-prefix-links/main/install.sh | bash -s -- --uninstall
+```
+
+This removes the binary, the timer, the config file and the links. The links folder is deleted only
+if nothing else is in it. Your Proton prefixes are never touched.
+
+### Build from source
+
+You need a [Rust](https://rustup.rs) toolchain (`sudo pacman -S rust` on Arch/CachyOS). This is also
+the way to go on CPUs other than x86_64:
 
 ```sh
 git clone https://github.com/wolfedme/steam-prefix-links
 cd steam-prefix-links
-./install.sh
+./install.sh --from-source
 ```
-
-The script asks where the links should go. Press Enter to keep the default,
-`~/Games/Proton Prefixes`. To choose the folder without the question, for example in a script:
-
-```sh
-./install.sh -o ~/Prefixes
-```
-
-`install.sh` builds the release binary and copies it to `~/.local/bin/`. It saves your folder
-choice, installs the systemd user units to `~/.config/systemd/user/`, enables the timer and runs
-the tool once. Nothing is installed system-wide and no root access is needed.
-
-To **change the folder** later, run `./install.sh` again and enter a new one, or use
-`./install.sh -o NEW_DIR`. The links move with it. Only the tool's own links are removed from the
-old folder, and the folder itself is deleted only if it's then empty.
 
 ## Usage
 
@@ -93,7 +123,7 @@ output = "~/Games/Proton Prefixes"
 ```
 
 You can also edit it by hand; it takes effect on the next run. If you do, delete the old links
-folder yourself, since only `install.sh` cleans up the old folder when the setting changes.
+folder yourself, since only the installer cleans up the old folder when the setting changes.
 A folder passed with `-o` takes precedence over the config file.
 
 ## How it works
@@ -125,27 +155,34 @@ Only for games launched through Steam, including non-Steam shortcuts that run wi
 Prefixes that those launchers manage themselves aren't in Steam's `compatdata` folder.
 
 **Does it work on the Steam Deck?**
-It should, in desktop mode with Rust installed through rustup, but that hasn't been tested yet.
+It should, using the install command in desktop mode, but that hasn't been tested yet.
 Reports are welcome.
 
 **Why symlinks and not a file manager plugin?**
 Symlinks work in every file manager and terminal, and nothing breaks when your desktop updates.
 
-## Uninstall
-
-```sh
-./uninstall.sh
-```
-
-This removes the binary, the timer, the config file and the links. The links folder is
-deleted only if nothing else is in it. Your Proton prefixes are never touched.
-
 ## Development
 
 ```sh
-cargo test        # unit and integration tests, using a fake Steam folder
+cargo test                     # unit and integration tests, using a fake Steam folder
 cargo clippy --all-targets -- -D warnings
+shellcheck install.sh
+./install.sh --from-source     # install your local build
 ```
+
+### Releasing
+
+1. Bump `version` in `Cargo.toml` and run `cargo build` so `Cargo.lock` updates. Commit both.
+2. Tag the commit and push the tag:
+
+   ```sh
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+
+The [release workflow](.github/workflows/release.yml) checks that the tag matches `Cargo.toml` and
+runs the tests. It then builds a static x86_64 binary and publishes it with a `SHA256SUMS` file.
+Anyone running the install command picks it up from then on.
 
 ## License
 
