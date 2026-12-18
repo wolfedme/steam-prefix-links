@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh readable symlinks to Steam Proton prefixes
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/steam-prefix-links
+Nice=19
+IOSchedulingClass=idle
