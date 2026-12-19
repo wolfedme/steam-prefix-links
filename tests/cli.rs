@@ -357,3 +357,233 @@ fn xdg_config_home_is_respected() {
     assert!(o.status.success());
     assert_eq!(links(&out).len(), 1);
 }
+
+#[test]
+fn links_into_unmounted_library_are_kept() {
+    let f = fake();
+    // "unmounted/SteamLibrary" is listed in libraryfolders.vdf but doesn't exist (drive not mounted)
+    let missing_prefix = f
+        .tmp
+        .join("unmounted/SteamLibrary/steamapps/compatdata/777");
+    fs::create_dir_all(&f.out).unwrap();
+    std::os::unix::fs::symlink(&missing_prefix, f.out.join("Mounted Later (777)")).unwrap();
+    let out = run(&f);
+    assert_eq!(
+        fs::read_link(f.out.join("Mounted Later (777)")).unwrap(),
+        missing_prefix
+    );
+    assert!(out.contains("kept 1"), "{out}");
+}
+
+#[test]
+fn links_into_libraries_steam_no_longer_lists_are_removed() {
+    let f = fake();
+    fs::create_dir_all(&f.out).unwrap();
+    let gone = f.tmp.join("old-drive/SteamLibrary/steamapps/compatdata/5");
+    std::os::unix::fs::symlink(&gone, f.out.join("Old (5)")).unwrap();
+    run(&f);
+    assert!(fs::symlink_metadata(f.out.join("Old (5)")).is_err());
+}
+
+#[test]
+fn duplicate_prefix_links_to_library_where_game_is_installed() {
+    let f = fake();
+    // 570940 is installed in lib2 (manifest there); a stale copy of its prefix sits in the root library
+    fs::create_dir_all(f.root.join("steamapps/compatdata/570940/pfx")).unwrap();
+    run(&f);
+    assert_eq!(
+        fs::read_link(f.out.join("DARK SOULS™: REMASTERED (570940)")).unwrap(),
+        f.lib2.join("steamapps/compatdata/570940")
+    );
+}
+
+fn cmd(f: &Fake, args: &[&str]) -> std::process::Output {
+    Command::new(BIN)
+        .args([
+            "--steam-root".as_ref(),
+            f.root.as_os_str(),
+            "-o".as_ref(),
+            f.out.as_os_str(),
+        ])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn stdout(o: &std::process::Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+#[test]
+fn list_prints_name_appid_path_sorted_and_touches_nothing() {
+    let f = fake();
+    let o = cmd(&f, &["list"]);
+    assert!(o.status.success());
+    let sid = SHORTCUT_ID as u32;
+    let lines: Vec<String> = stdout(&o).lines().map(String::from).collect();
+    assert_eq!(
+        lines,
+        vec![
+            format!(
+                "DARK SOULS™: REMASTERED\t570940\t{}",
+                f.lib2.join("steamapps/compatdata/570940").display()
+            ),
+            format!(
+                "ELDEN RING\t1245620\t{}",
+                f.root.join("steamapps/compatdata/1245620").display()
+            ),
+            format!(
+                "Heroic/Epic\t{sid}\t{}",
+                f.root.join(format!("steamapps/compatdata/{sid}")).display()
+            ),
+            format!(
+                "Unknown\t999\t{}",
+                f.lib2.join("steamapps/compatdata/999").display()
+            ),
+        ]
+    );
+    assert!(!f.out.exists(), "list must not create the links folder");
+}
+
+#[test]
+fn path_finds_by_name_part_or_appid() {
+    let f = fake();
+    let elden = f
+        .root
+        .join("steamapps/compatdata/1245620")
+        .display()
+        .to_string();
+    for q in [&["elden"][..], &["ELDEN", "ring"], &["1245620"]] {
+        let mut args = vec!["path"];
+        args.extend_from_slice(q);
+        let o = cmd(&f, &args);
+        assert!(
+            o.status.success(),
+            "{q:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert_eq!(stdout(&o).trim_end(), elden);
+    }
+}
+
+#[test]
+fn path_with_no_or_several_matches_fails_and_explains() {
+    let f = fake();
+    let o = cmd(&f, &["path", "zzz"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("no prefix matches"));
+
+    let o = cmd(&f, &["path", "e"]); // matches several games
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("ELDEN RING (1245620)") && err.contains("Heroic-Epic"),
+        "{err}"
+    );
+    assert!(stdout(&o).is_empty());
+
+    let o = cmd(&f, &["path"]);
+    assert_eq!(o.status.code(), Some(2));
+}
+
+#[test]
+fn open_syncs_then_opens_folder_or_prefix() {
+    let f = fake();
+    let bin = f.tmp.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let log = f.tmp.join("opened.log");
+    write(
+        &bin.join("xdg-open"),
+        &format!("#!/bin/sh\necho \"$1\" >> '{}'\n", log.display()),
+    );
+    Command::new("chmod")
+        .arg("+x")
+        .arg(bin.join("xdg-open"))
+        .status()
+        .unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let o = Command::new(BIN)
+        .env("PATH", &path)
+        .args([
+            "--steam-root".as_ref(),
+            f.root.as_os_str(),
+            "-o".as_ref(),
+            f.out.as_os_str(),
+            "open".as_ref(),
+        ])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(links(&f.out).len(), 4, "open refreshes the links first");
+
+    let o = Command::new(BIN)
+        .env("PATH", &path)
+        .args([
+            "--steam-root".as_ref(),
+            f.root.as_os_str(),
+            "-o".as_ref(),
+            f.out.as_os_str(),
+            "open".as_ref(),
+            "dark".as_ref(),
+        ])
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    std::thread::sleep(std::time::Duration::from_millis(200)); // xdg-open runs detached
+    let opened = fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        opened.lines().collect::<Vec<_>>(),
+        vec![
+            f.out.display().to_string(),
+            f.lib2
+                .join("steamapps/compatdata/570940")
+                .display()
+                .to_string()
+        ]
+    );
+}
+
+#[test]
+fn snap_steam_is_detected() {
+    let home = tempdir();
+    let root = home.join("snap/steam/common/.local/share/Steam");
+    fs::create_dir_all(root.join("steamapps/compatdata/42")).unwrap();
+    let o = Command::new(BIN)
+        .env("HOME", &home)
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    assert_eq!(links(&home.join("Games/Proton Prefixes")).len(), 1);
+}
+
+#[test]
+fn unknown_command_exits_2() {
+    let o = Command::new(BIN).arg("frobnicate").output().unwrap();
+    assert_eq!(o.status.code(), Some(2));
+}
+
+#[test]
+fn closed_pipe_exits_quietly() {
+    let f = fake();
+    // enough output to overflow the pipe buffer before `head` closes it
+    for id in 100_000..103_000 {
+        fs::create_dir_all(f.root.join(format!("steamapps/compatdata/{id}"))).unwrap();
+    }
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "'{BIN}' --steam-root '{}' -o '{}' list | head -n 1 >/dev/null",
+            f.root.display(),
+            f.out.display()
+        ))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("panicked"), "{err}");
+}

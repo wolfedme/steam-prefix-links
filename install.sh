@@ -9,6 +9,9 @@ set -euo pipefail
 REPO="${STEAM_PREFIX_LINKS_REPO:-https://github.com/wolfedme/steam-prefix-links}"
 BIN="$HOME/.local/bin/steam-prefix-links"
 UNIT_DIR="$HOME/.config/systemd/user"
+APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+[[ "$APPS_DIR" == /* ]] || APPS_DIR="$HOME/.local/share/applications"
+LAUNCHER="$APPS_DIR/steam-prefix-links.desktop"
 DEFAULT_OUTPUT="$HOME/Games/Proton Prefixes"
 TMP=""
 
@@ -22,8 +25,9 @@ Run the same command again to update. Options go after `bash -s --` when piping,
 for example: ... | bash -s -- -o ~/Prefixes
 
   -o, --output DIR   folder for the links (asked on first install, kept on updates)
+      --release TAG  install that release (e.g. v1.0.0-rc.1) instead of the latest one
       --from-source  build this checkout with cargo instead of downloading a release
-      --uninstall    remove the app, its timer, its config and its links
+      --uninstall    remove the app, its timer, its config, its menu entry and its links
   -h, --help         show this help
 EOF
 }
@@ -67,6 +71,19 @@ ask() {
     printf '%s' "$reply"
 }
 
+# Is version $1 newer than $2? Pre-releases sort before their release: 1.0.0-rc.1 < 1.0.0.
+version_newer() {
+    local a="$1" b="$2" am="${1%%-*}" bm="${2%%-*}"
+    [[ "$a" != "$b" ]] || return 1
+    if [[ "$am" != "$bm" ]]; then
+        [[ "$(printf '%s\n' "$am" "$bm" | sort -V | tail -n 1)" == "$am" ]]
+        return
+    fi
+    [[ "$a" == *-* ]] || return 0
+    [[ "$b" == *-* ]] || return 1
+    [[ "$(printf '%s\n' "${a#*-}" "${b#*-}" | sort -V | tail -n 1)" == "${a#*-}" ]]
+}
+
 installed_version() {
     [[ -x "$BIN" ]] || return 0
     "$BIN" --version 2>/dev/null | awk '{print $2}' || true
@@ -82,7 +99,7 @@ remove_links() {
 # Puts the binary and units into $TMP/pkg and prints the version it is installing.
 # Prints nothing when the installed version is already the latest.
 fetch_release() {
-    local target tag asset current cmd
+    local wanted="$1" target tag asset current cmd
     case "$(uname -m)" in
         x86_64) target=x86_64-unknown-linux-musl ;;
         *) die "no prebuilt binary for $(uname -m); clone the repository and run ./install.sh --from-source" ;;
@@ -91,21 +108,26 @@ fetch_release() {
         command -v "$cmd" >/dev/null || die "$cmd is required"
     done
 
-    tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$REPO/releases/latest") \
-        || die "couldn't reach $REPO"
-    tag="${tag##*/}"
-    [[ "$tag" == v* ]] || die "no release published yet at $REPO/releases"
+    if [[ -n "$wanted" ]]; then
+        tag="v${wanted#v}"
+    else
+        tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$REPO/releases/latest") \
+            || die "couldn't reach $REPO"
+        tag="${tag##*/}"
+        [[ "$tag" == v* ]] || die "no release published yet at $REPO/releases"
+    fi
 
     current=$(installed_version)
     [[ "v$current" == "$tag" ]] && return 0
-    if [[ -n "$current" && "$(printf '%s\n' "$current" "${tag#v}" | sort -V | tail -n 1)" == "$current" ]]; then
+    if [[ -z "$wanted" && -n "$current" ]] && version_newer "$current" "${tag#v}"; then
         say "Installed version $current is newer than the latest release $tag; keeping it" >&2
         return 0
     fi
 
     asset="steam-prefix-links-$target.tar.gz"
     say "Downloading steam-prefix-links $tag" >&2
-    curl -fsSL -o "$TMP/$asset" "$REPO/releases/download/$tag/$asset" || die "download failed"
+    curl -fsSL -o "$TMP/$asset" "$REPO/releases/download/$tag/$asset" \
+        || die "download failed (is there a release $tag at $REPO/releases?)"
     curl -fsSL -o "$TMP/SHA256SUMS" "$REPO/releases/download/$tag/SHA256SUMS" || die "download failed"
     (cd "$TMP" && grep "  $asset\$" SHA256SUMS | sha256sum -c --quiet -) >/dev/null 2>&1 \
         || die "checksum mismatch for $asset; nothing was installed"
@@ -127,13 +149,41 @@ build_from_source() {
     "$TMP/pkg/steam-prefix-links" --version | awk '{print $2}'
 }
 
+# Quote a path for a .desktop Exec= line (Desktop Entry Specification).
+desktop_quote() {
+    local p="$1"
+    p="${p//\\/\\\\}"
+    p="${p//\"/\\\"}"
+    p="${p//\$/\\\$}"
+    p="${p//\`/\\\`}"
+    p="${p//%/%%}"
+    printf '"%s"' "$p"
+}
+
+# App-menu entry "Proton Prefixes": refreshes the links and opens the folder.
+install_launcher() {
+    mkdir -p "$APPS_DIR"
+    cat > "$LAUNCHER" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Proton Prefixes
+GenericName=Steam Proton prefixes
+Comment=Open your Steam games' Proton prefixes by name
+Exec=$(desktop_quote "$BIN") open
+Icon=folder-games
+Terminal=false
+Categories=Game;Utility;
+Keywords=steam;proton;wine;prefix;compatdata;
+DESKTOP
+}
+
 uninstall() {
     local cfg output
     cfg=$(config_file)
     output=$(config_output "$cfg")
     output="${output:-$DEFAULT_OUTPUT}"
     systemctl --user disable --now steam-prefix-links.timer 2>/dev/null || true
-    rm -f "$BIN" "$UNIT_DIR/steam-prefix-links.service" "$UNIT_DIR/steam-prefix-links.timer"
+    rm -f "$BIN" "$UNIT_DIR/steam-prefix-links.service" "$UNIT_DIR/steam-prefix-links.timer" "$LAUNCHER"
     rm -rf "$UNIT_DIR/steam-prefix-links.service.d"
     systemctl --user daemon-reload 2>/dev/null || true
     rm -f "$cfg"
@@ -144,10 +194,11 @@ uninstall() {
 }
 
 main() {
-    local opt_output="" from_source=0
+    local opt_output="" opt_release="" from_source=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             -o|--output) [[ $# -ge 2 ]] || die "$1 needs a folder"; opt_output="$2"; shift 2 ;;
+            --release) [[ $# -ge 2 ]] || die "$1 needs a tag like v1.0.0"; opt_release="$2"; shift 2 ;;
             --from-source) from_source=1; shift ;;
             --uninstall) uninstall; return ;;
             -h|--help) usage; return ;;
@@ -177,7 +228,7 @@ main() {
     if (( from_source )); then
         new=$(build_from_source)
     else
-        new=$(fetch_release)
+        new=$(fetch_release "$opt_release")
     fi
 
     if [[ -n "$new" ]]; then
@@ -188,7 +239,7 @@ main() {
             say "Installed $new"
         elif [[ "$before" == "$new" ]]; then
             say "Reinstalled $new"
-        elif [[ "$(printf '%s\n' "$before" "$new" | sort -V | tail -n 1)" == "$new" ]]; then
+        elif version_newer "$new" "$before"; then
             say "Updated $before -> $new"
         else
             say "Installed $new (was $before)"
@@ -206,6 +257,8 @@ main() {
             say "Moved links from $previous to $output"
         fi
     fi
+
+    install_launcher
 
     if systemctl --user daemon-reload 2>/dev/null; then
         systemctl --user enable --now steam-prefix-links.timer >/dev/null 2>&1 \

@@ -6,22 +6,42 @@ use std::io;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-/// Returns (created, removed).
-pub fn sync_links(out: &Path, desired: &BTreeMap<String, PathBuf>) -> io::Result<(usize, usize)> {
+#[derive(Debug, Default, PartialEq)]
+pub struct Stats {
+    pub created: usize,
+    pub removed: usize,
+    /// Links left alone because they point into a library whose drive isn't mounted.
+    pub kept: usize,
+}
+
+/// Make `out` match `desired`. Links pointing into one of `unmounted` are kept
+/// (unless their name is wanted for something else), so they survive a drive that mounts late.
+pub fn sync_links(
+    out: &Path,
+    desired: &BTreeMap<String, PathBuf>,
+    unmounted: &[PathBuf],
+) -> io::Result<Stats> {
     fs::create_dir_all(out)?;
-    let (mut created, mut removed) = (0, 0);
+    let mut stats = Stats::default();
     for e in fs::read_dir(out)?.flatten() {
         if !e.file_type().is_ok_and(|t| t.is_symlink()) {
             continue; // the user's own files and folders are never touched
         }
         let name = e.file_name().to_string_lossy().into_owned();
-        let keep = desired
-            .get(&name)
-            .is_some_and(|t| fs::read_link(e.path()).is_ok_and(|cur| &cur == t));
-        if !keep {
-            fs::remove_file(e.path())?;
-            removed += 1;
+        let current = fs::read_link(e.path()).ok();
+        let wanted = desired.get(&name);
+        if wanted.is_some() && wanted == current.as_ref() {
+            continue;
         }
+        let on_unmounted_drive = current
+            .as_ref()
+            .is_some_and(|c| unmounted.iter().any(|lib| c.starts_with(lib)));
+        if wanted.is_none() && on_unmounted_drive {
+            stats.kept += 1;
+            continue;
+        }
+        fs::remove_file(e.path())?;
+        stats.removed += 1;
     }
     for (name, target) in desired {
         let link = out.join(name);
@@ -29,7 +49,7 @@ pub fn sync_links(out: &Path, desired: &BTreeMap<String, PathBuf>) -> io::Result
             continue; // correct link already there, or a user's file with that name
         }
         symlink(target, &link)?;
-        created += 1;
+        stats.created += 1;
     }
-    Ok((created, removed))
+    Ok(stats)
 }
