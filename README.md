@@ -30,11 +30,14 @@ cd ~/Games/Proton\ Prefixes/ELDEN*/pfx/drive_c
 
 - **All your libraries:** reads `libraryfolders.vdf`, so games on other drives are included.
 - **Non-Steam games:** shortcuts you added to Steam are named from `shortcuts.vdf`.
-- **Native and Flatpak Steam:** both are detected automatically.
+- **Native, Flatpak and Snap Steam:** all detected automatically.
 - **Safe by design:** it never writes to Steam's folders. In its own folder it only ever removes
   symlinks, so your own files there are left alone.
 - **Tiny:** a single static binary with no dependencies, installed and updated with one command.
 - **Hands-off:** a systemd user timer refreshes the links one minute after login and then once a day.
+- **Drives that mount late:** links into a library whose drive isn't mounted yet are kept, not deleted.
+- **In your app menu:** a "Proton Prefixes" entry refreshes the links and opens the folder.
+- **Scriptable:** `list` and `path` commands for the terminal, for example `cd (steam-prefix-links path elden)`.
 - **Offline:** the tool itself makes no network requests and sends no data anywhere.
   Only the installer connects to GitHub, to download releases.
 
@@ -58,7 +61,8 @@ The installer:
 - downloads the latest [release](https://github.com/wolfedme/steam-prefix-links/releases)
   (a static binary for x86_64 Linux) and verifies its SHA-256 checksum,
 - installs it to `~/.local/bin/` and the systemd user units to `~/.config/systemd/user/`,
-- saves your folder choice, enables the timer and runs the tool once.
+- saves your folder choice, enables the timer, adds a **Proton Prefixes** entry to your app menu
+  and runs the tool once.
 
 Nothing is installed system-wide, no root access is needed, and you don't need Rust.
 If you'd rather read the script before running it, it's [install.sh](install.sh).
@@ -67,6 +71,14 @@ If you'd rather read the script before running it, it's [install.sh](install.sh)
 
 Run the same command again. It installs the latest release if there's a newer one,
 otherwise it says you're up to date. Your folder choice is kept, so updates ask no questions.
+
+To try a pre-release, or go back to an older version, name it with `--release`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/wolfedme/steam-prefix-links/main/install.sh | bash -s -- --release v1.0.0-rc.1
+```
+
+A plain re-run later moves you to the newest regular release again once it's out.
 
 ### Change the folder
 
@@ -79,7 +91,7 @@ removed from the old folder, and that folder is deleted only if it's then empty.
 curl -fsSL https://raw.githubusercontent.com/wolfedme/steam-prefix-links/main/install.sh | bash -s -- --uninstall
 ```
 
-This removes the binary, the timer, the config file and the links. The links folder is deleted only
+This removes the binary, the timer, the config file, the app-menu entry and the links. The links folder is deleted only
 if nothing else is in it. Your Proton prefixes are never touched.
 
 ### Build from source
@@ -95,27 +107,52 @@ cd steam-prefix-links
 
 ## Usage
 
-The timer keeps things up to date, but you can run the tool by hand at any time. This is handy right
-after a new game's first launch, which is when Steam creates its prefix:
+The timer keeps the links up to date. Steam creates a prefix the first time you launch a game,
+so if you want a brand-new game's link right away, run the tool by hand, or open
+**Proton Prefixes** from your app menu (that refreshes the links too):
 
 ```sh
-steam-prefix-links
+steam-prefix-links             # same as: steam-prefix-links sync
 ```
 
-```
-Usage: steam-prefix-links [-o DIR] [--steam-root DIR]
+Find a prefix from the terminal by part of its name, or by its app ID:
 
-  -o, --output DIR      folder for the links (default: from the config file,
-                        otherwise ~/Games/Proton Prefixes)
+```sh
+steam-prefix-links path elden          # prints the path of ELDEN RING's prefix
+cd (steam-prefix-links path elden)     # fish
+cd "$(steam-prefix-links path elden)"  # bash/zsh
+steam-prefix-links open elden          # opens it in your file manager
+```
+
+If a search matches several games, the tool lists them so you can be more specific.
+An exact name or app ID always wins, so `path "elden ring"` picks ELDEN RING, not ELDEN RING NIGHTREIGN.
+
+`list` prints every prefix as name, app ID and path, separated by tabs, sorted by name. It's handy
+with other tools, for example `steam-prefix-links list | fzf`.
+
+```
+Usage: steam-prefix-links [OPTIONS] [COMMAND]
+
+Commands:
+  sync           update the links folder (the default)
+  list           print every prefix as: name <TAB> app ID <TAB> path
+  path QUERY     print the path of the prefix whose name contains QUERY (or whose app ID is QUERY)
+  open [QUERY]   update the links, then open the links folder (or a matching prefix)
+                 in your file manager
+
+Options:
+  -o, --output DIR      folder for the links
+                        (default: `output` in ~/.config/steam-prefix-links/config,
+                         otherwise ~/Games/Proton Prefixes)
       --steam-root DIR  Steam directory (default: auto-detect)
-  -h, --help            show help
+  -h, --help            show this help
   -V, --version         show version
 ```
 
 ### Config file
 
 The folder you pick during install is stored in `~/.config/steam-prefix-links/config`
-(or under `$XDG_CONFIG_HOME` if you've set it). Both the timer and manual runs read it:
+(or under `$XDG_CONFIG_HOME` if you've set it). Every command reads it:
 
 ```ini
 # lines starting with # are comments
@@ -136,14 +173,15 @@ A folder passed with `-o` takes precedence over the config file.
 
 On each run the tool:
 
-1. finds Steam (`~/.local/share/Steam`, `~/.steam/steam` or the Flatpak location),
+1. finds Steam (`~/.local/share/Steam`, `~/.steam/steam`, or the Flatpak or Snap location),
 2. reads every reachable library from `libraryfolders.vdf`,
 3. collects game names from app manifests and non-Steam shortcuts,
 4. makes the output folder match: it adds new links, fixes links that point to the wrong place,
    and removes links whose prefix is gone.
 
-If a library's drive isn't mounted, its links are removed and come back on the next run after
-it's mounted again.
+If a library's drive isn't mounted when the tool runs, its links are kept as they are. They point
+nowhere until the drive is mounted again. Links are only removed when their prefix is really gone,
+or when Steam no longer lists the library at all.
 
 ## FAQ
 
@@ -172,17 +210,24 @@ shellcheck install.sh
 
 ### Releasing
 
-1. Bump `version` in `Cargo.toml` and run `cargo build` so `Cargo.lock` updates. Commit both.
-2. Tag the commit and push the tag:
+1. Set `version` in `Cargo.toml` (for example `1.0.0`, or `1.0.0-rc.1` for a pre-release) and run
+   `cargo build` so `Cargo.lock` updates. Commit both and merge to `main`.
+2. Create the tag, either way works:
+   - push it with git: `git tag v1.0.0 && git push origin v1.0.0`, or
+   - on GitHub, **Releases → Draft a new release**, type the new tag (for example `v1.0.0`),
+     write release notes if you like, and publish.
 
-   ```sh
-   git tag v0.2.0
-   git push origin v0.2.0
-   ```
+The [release workflow](.github/workflows/release.yml) then checks that the tag matches `Cargo.toml`
+and runs the tests. It builds a static x86_64 binary and attaches it to the release, together with a
+`SHA256SUMS` file. This takes about two minutes. If you made the release on GitHub, it uses your
+release; otherwise it creates one with notes generated from the merged pull requests.
+Until the files are attached, the install command reports that the download failed.
 
-The [release workflow](.github/workflows/release.yml) checks that the tag matches `Cargo.toml` and
-runs the tests. It then builds a static x86_64 binary and publishes it with a `SHA256SUMS` file.
-Anyone running the install command picks it up from then on.
+Tags with a hyphen, like `v1.0.0-rc.1`, become **pre-releases**, even if you forget to tick
+"Set as a pre-release" on GitHub. The install command ignores them unless someone asks for one
+with `--release`, so they're safe for testing.
+
+To rebuild the files for an existing tag, go to **Actions → Release → Run workflow** and enter the tag.
 
 ## License
 

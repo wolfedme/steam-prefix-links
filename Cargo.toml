@@ -1,6 +1,6 @@
 [package]
 name = "steam-prefix-links"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 edition = "2021"
 description = "Keeps a folder of readable symlinks (\"ELDEN RING (1245620)\") to your Steam Proton prefixes"
 license = "MIT"

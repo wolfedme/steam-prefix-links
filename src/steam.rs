@@ -13,6 +13,7 @@ pub fn find_steam_root(home: &Path) -> Option<PathBuf> {
         ".steam/steam",
         ".steam/root",
         ".var/app/com.valvesoftware.Steam/.local/share/Steam", // Flatpak
+        "snap/steam/common/.local/share/Steam",                // Snap
     ]
     .iter()
     .map(|p| home.join(p))
@@ -25,8 +26,14 @@ fn read_text(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// The Steam root plus every library in libraryfolders.vdf that is currently reachable.
-pub fn find_libraries(root: &Path) -> Vec<PathBuf> {
+/// Libraries Steam knows about: the ones reachable now, and the ones listed in
+/// libraryfolders.vdf whose drive isn't mounted at the moment.
+pub struct Libraries {
+    pub reachable: Vec<PathBuf>,
+    pub unreachable: Vec<PathBuf>,
+}
+
+pub fn find_libraries(root: &Path) -> Libraries {
     let vdf = vdf::parse_text(&read_text(&root.join("steamapps/libraryfolders.vdf")));
     let mut candidates = vec![root.to_path_buf()];
     if let Some(folders) = vdf.map("libraryfolders") {
@@ -39,11 +46,20 @@ pub fn find_libraries(root: &Path) -> Vec<PathBuf> {
         }
     }
     let mut seen = HashSet::new();
-    candidates
-        .into_iter()
-        .filter(|c| c.join("steamapps").is_dir())
-        .filter(|c| fs::canonicalize(c).map(|r| seen.insert(r)).unwrap_or(false))
-        .collect()
+    let (mut reachable, mut unreachable) = (Vec::new(), Vec::new());
+    for c in candidates {
+        if !c.join("steamapps").is_dir() {
+            if !unreachable.contains(&c) {
+                unreachable.push(c);
+            }
+        } else if fs::canonicalize(&c).is_ok_and(|r| seen.insert(r)) {
+            reachable.push(c);
+        }
+    }
+    Libraries {
+        reachable,
+        unreachable,
+    }
 }
 
 /// appid → game name, from app manifests in every library and non-Steam shortcuts.
@@ -126,12 +142,25 @@ pub fn safe_name(name: &str) -> String {
     }
 }
 
-/// Link name → prefix directory. If an appid has prefixes in several libraries,
-/// the library where the game is installed wins, otherwise the first one found.
-pub fn desired_links(
-    libraries: &[PathBuf],
-    names: &HashMap<String, String>,
-) -> BTreeMap<String, PathBuf> {
+/// One Proton prefix.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prefix {
+    pub appid: String,
+    /// Game name, or "Unknown" when no name was found.
+    pub name: String,
+    pub path: PathBuf,
+}
+
+impl Prefix {
+    /// The file name of this prefix's link, e.g. `ELDEN RING (1245620)`.
+    pub fn link_name(&self) -> String {
+        format!("{} ({})", safe_name(&self.name), self.appid)
+    }
+}
+
+/// Every prefix in the reachable libraries, sorted by name. If an appid has prefixes
+/// in several libraries, the library where the game is installed wins, otherwise the first one found.
+pub fn find_prefixes(libraries: &[PathBuf], names: &HashMap<String, String>) -> Vec<Prefix> {
     let mut chosen: BTreeMap<String, PathBuf> = BTreeMap::new();
     for lib in libraries {
         let Ok(entries) = fs::read_dir(lib.join("steamapps/compatdata")) else {
@@ -150,18 +179,95 @@ pub fn desired_links(
             }
         }
     }
-    chosen
+    let mut prefixes: Vec<Prefix> = chosen
         .into_iter()
-        .map(|(id, p)| {
-            let name = names.get(&id).map_or("Unknown", String::as_str);
-            (format!("{} ({id})", safe_name(name)), p)
+        .map(|(appid, path)| Prefix {
+            name: names
+                .get(&appid)
+                .cloned()
+                .unwrap_or_else(|| "Unknown".into()),
+            appid,
+            path,
         })
+        .collect();
+    prefixes.sort_by_cached_key(|p| (p.name.to_lowercase(), p.appid.len(), p.appid.clone()));
+    prefixes
+}
+
+/// Prefixes matching a search: an exact app ID, else an exact name (any case),
+/// else every name that contains all the words of the query (any case, any order).
+pub fn find_matches<'a>(prefixes: &'a [Prefix], query: &str) -> Vec<&'a Prefix> {
+    let q = query.trim().to_lowercase();
+    if is_appid(&q) {
+        let by_id: Vec<_> = prefixes.iter().filter(|p| p.appid == q).collect();
+        if !by_id.is_empty() {
+            return by_id;
+        }
+    }
+    let exact: Vec<_> = prefixes
+        .iter()
+        .filter(|p| p.name.to_lowercase() == q)
+        .collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+    let words: Vec<&str> = q.split_whitespace().collect();
+    prefixes
+        .iter()
+        .filter(|p| {
+            let name = p.name.to_lowercase();
+            !words.is_empty() && words.iter().all(|w| name.contains(w))
+        })
+        .collect()
+}
+
+/// Link name → prefix directory.
+pub fn desired_links(prefixes: &[Prefix]) -> BTreeMap<String, PathBuf> {
+    prefixes
+        .iter()
+        .map(|p| (p.link_name(), p.path.clone()))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pf(appid: &str, name: &str) -> Prefix {
+        Prefix {
+            appid: appid.into(),
+            name: name.into(),
+            path: PathBuf::from(format!("/c/{appid}")),
+        }
+    }
+
+    #[test]
+    fn matching_rules() {
+        let ps = [
+            pf("1245620", "ELDEN RING"),
+            pf("2622380", "ELDEN RING NIGHTREIGN"),
+            pf("1091500", "Cyberpunk 2077"),
+            pf("2077", "Some Game"),
+        ];
+        let ids = |q: &str| {
+            find_matches(&ps, q)
+                .iter()
+                .map(|p| p.appid.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids("elden ring"),
+            ["1245620"],
+            "exact name wins over longer names"
+        );
+        assert_eq!(ids("elden"), ["1245620", "2622380"]);
+        assert_eq!(ids("nightreign elden"), ["2622380"], "words in any order");
+        assert_eq!(ids("2077"), ["2077"], "exact app ID wins");
+        assert_eq!(ids("cyber 2077"), ["1091500"]);
+        assert_eq!(ids("1091500"), ["1091500"]);
+        assert!(ids("zzz").is_empty());
+        assert!(ids("   ").is_empty());
+    }
 
     #[test]
     fn safe_name_cleanup() {
