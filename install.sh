@@ -133,6 +133,10 @@ fetch_release() {
         || die "checksum mismatch for $asset; nothing was installed"
     mkdir "$TMP/pkg"
     tar -xzf "$TMP/$asset" -C "$TMP/pkg" --strip-components=1
+    local got
+    got=$("$TMP/pkg/steam-prefix-links" --version 2>/dev/null | awk '{print $2}') || true
+    [[ "v$got" == "$tag" ]] \
+        || die "release $tag contains version ${got:-unknown}, so the release looks broken; nothing was installed. Please report it: $REPO/issues"
     printf '%s' "${tag#v}"
 }
 
