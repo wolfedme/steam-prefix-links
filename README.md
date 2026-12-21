@@ -227,6 +227,10 @@ Tags with a hyphen, like `v1.0.0-rc.1`, become **pre-releases**, even if you for
 "Set as a pre-release" on GitHub. The install command ignores them unless someone asks for one
 with `--release`, so they're safe for testing.
 
+To turn a release candidate into the final release, set the version to `1.0.0`, merge, and create a
+new `v1.0.0` tag. Don't rename the rc release on GitHub instead: its files were built as the rc, and
+the installer refuses a release whose binary reports a different version.
+
 To rebuild the files for an existing tag, go to **Actions → Release → Run workflow** and enter the tag.
 
 ## License
