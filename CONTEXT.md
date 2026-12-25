@@ -78,7 +78,7 @@ Everything below adds features without changing 1.0 behavior, so it fits 1.x rel
   back to `Unknown`.
 - `--orphans` (or an `orphans` command): list prefixes whose game isn't installed, with sizes and a
   total. Report only, never delete, because prefixes can contain saves.
-- Folder icons (maintainer's request, **undecided**, see below).
+- Folder icons, opt-in (see Open questions for the agreed approach).
 
 **1.2: convenience**
 - Links for `steamapps/shadercache/<appid>` in a second folder, with an option to turn it off.
@@ -93,12 +93,18 @@ Everything below adds features without changing 1.0 behavior, so it fits 1.x rel
 
 ## Open questions
 
-- **Folder icons.** Dolphin stores a folder's custom icon in a `.directory` file inside the folder.
-  For our symlinks, that file would land inside Steam's prefix folder, which breaks rule 1 in
-  AGENTS.md. Linux doesn't allow extended attributes on symlinks, so that doesn't help either. It's
-  also unconfirmed whether Dolphin shows a custom icon through a symlink at all; the maintainer was
-  asked to test with `/tmp/icontest`, and the result isn't recorded. Icon sources, best first:
-  Steam's local files (`steam/games/*.ico`, `appcache/librarycache/<appid>/`), then SteamGridDB as
-  an opt-in with the user's own API key. SteamGridDB needs network access, so it must stay optional.
-  Needs the maintainer's decision before any work starts.
+- **Folder icons: direction agreed on 2026-12-25, not built yet.** Dolphin stores a folder's custom
+  icon in a `.directory` file inside the folder. For our symlinks, that file lands inside Steam's
+  prefix folder, which is an exception to rule 1 in AGENTS.md. Linux doesn't allow extended
+  attributes on symlinks, so that's no way around it. The maintainer chose to build it anyway, in 1.1:
+  - **Opt-in only:** off by default, enabled with `icons = true` in the config file (and an installer
+    flag). With it off, the tool must never write into Steam's folders.
+  - **Clean removal:** only remove `.directory` files the tool wrote itself (mark them, for example
+    with a comment line), when icons are switched off or on `--uninstall`. Never touch one the user made.
+  - **Icon sources, best first:** Steam's local files (`steam/games/*.ico`,
+    `appcache/librarycache/<appid>/`; some are only 32×32), then SteamGridDB as a separate opt-in with
+    the user's own API key, since it needs network access.
+  - **Unverified:** whether Dolphin shows a `.directory` icon through a symlink at all. Nobody has
+    tested it yet. Check it on real Dolphin with the 1.1 release candidate before a normal release;
+    if it doesn't work, drop the feature or rethink it.
 - Is ARM worth a build? Currently no: Steam on ARM Linux is rare. `--from-source` covers it.
